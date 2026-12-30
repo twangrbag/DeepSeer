@@ -25,7 +25,7 @@
 //   按段钳制（粉伤逐段独立结算——"每段不超过"字面口径）。
 // · 2591 = **897 AFTER_ACTION 桥**（k448_leilian.cpp 2571/2572 同构：双侧探针
 //   duration=1，bucket_acting_side 过滤——AFTER_ACTION 时伤害已落地、未击败可知）：
-//   未击败（对手存活）→ ① pp_restore(自身, {0}, only_empty=false)（"恢复自身所有
+//   未击败（对手存活）→ ① 在 ACTION_END 扣费后调用 pp_restore（"恢复自身所有
 //   技能{0}点PP值"全槽原语，clamp ≤ maxPP）；② "1回合内造成的攻击伤害提升{1}%" =
 //   register_next_rounds_effect(ROUND_START, NextRounds 1 回合) 窗——窗内 ROUND_START
 //   写 ws.damage_add_pct += {1}%（回合类效果每回合重写纪律，battleWorkspace.h:305），
@@ -246,6 +246,17 @@ EffectResult leiyi_2591_boost_tick(BattleContext* c, const EffectArgs& a) {
     return EffectResult::kOk;
 }
 
+// 2591：满 PP 时先恢复会被上限截掉。对局证据见 https://github.com/twangrbag/DeepSeer/issues/11
+EffectResult leiyi_2591_restore_pp(BattleContext* c, const EffectArgs& a) {
+    if (!c || !a.int_args || a.int_count < 2 || !g_core || !g_core->pp_restore) {
+        return EffectResult::kOk;
+    }
+    const int me = a.int_args[0];
+    const int restored = g_core->pp_restore(c, me, a.int_args[1], /*only_empty=*/false);
+    set_st(c, audit_key_of(k2591AuditBase, me, 2), restored);
+    return EffectResult::kOk;
+}
+
 // ── 2591 AFTER_ACTION 探针：未击败 → 全槽 PP+{0} + 下一回合增伤窗 ──────────
 EffectResult leiyi_2591_probe(BattleContext* c, const EffectArgs& a) {
     if (!c || !a.int_args || a.int_count < 4) {
@@ -265,13 +276,16 @@ EffectResult leiyi_2591_probe(BattleContext* c, const EffectArgs& a) {
         return EffectResult::kOk;
     }
     bump_st(c, audit_key_of(k2591AuditBase, me, 5));
-    // ① 恢复自身所有技能 {pp} 点 PP（全槽原语，clamp ≤ maxPP；返回实际总量）。
-    int restored = 0;
-    if (g_core && g_core->pp_restore) {
-        restored = g_core->pp_restore(c, me, pp, /*only_empty=*/false);
-    }
-    set_st(c, audit_key_of(k2591AuditBase, me, 2), restored);
-    // 万霆神律·雷伊 M1-5：PP 立即恢复，增伤用于下一回合的攻击。
+    // 保留这里的击败判定和增伤窗口，只把回 PP 推迟到本次行动扣费后。
+    const State end = c->currentState == State::BATTLE_FIRST_AFTER_ACTION
+        ? State::BATTLE_FIRST_ACTION_END : State::BATTLE_SECOND_ACTION_END;
+    // 本次行动的后续步骤，不增加可被消除的回合类效果数。
+    Effect restore(2591, 0, me, /*left_round=*/0, EffectArgs(std::vector<int>{me, pp}),
+                   &leiyi_2591_restore_pp);
+    auto pending = std::make_unique<ContinuousEffect>(std::move(restore), end, me, 1, c->roundCount);
+    pending->source_id_ = 2591;
+    pending->once_ = true;
+    c->register_skill_effect(end, me, std::move(pending));
     const int start = register_next_rounds_effect(c, State::BATTLE_ROUND_START, me,
         2591, 1, {me, pct}, &leiyi_2591_boost_tick);
     set_st(c, audit_key_of(k2591AuditBase, me, 3), start);
