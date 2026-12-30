@@ -34,7 +34,7 @@ class Rules:
         hold=int(c.get("hold_games",0))
         decay=int(c.get("decay_games",1_000_000))
         decay_start=start+hold
-        if boost<=1.0 or decay<=0 or games>=decay_start+decay:
+        if boost<=1.0 or decay<=0 or games<start or games>=decay_start+decay:
             return None
         frac=1.0 if games<=decay_start else max(0.0,1.0-(games-decay_start)/decay)
         mult=1.0+(boost-1.0)*frac
